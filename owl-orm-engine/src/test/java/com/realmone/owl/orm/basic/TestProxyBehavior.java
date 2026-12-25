@@ -260,6 +260,26 @@ public class TestProxyBehavior {
     }
 
     @Test
+    public void getRequiresMatchingType() {
+        IRI untyped = VF.createIRI(NS, "untyped");
+        model.add(untyped, NAME, VF.createLiteral("Untyped"));
+
+        Assert.assertTrue("Different type", factory.get(Employee.class, alice.getResource(), model).isEmpty());
+        Assert.assertTrue("No type", factory.get(Agent.class, untyped, model).isEmpty());
+        Assert.assertTrue("Not in model", factory.get(Agent.class, NS + "missing", model).isEmpty());
+        Assert.assertTrue(factory.get(Person.class, alice.getResource(), model).isPresent());
+    }
+
+    @Test
+    public void untypedTargetsAreStillReadable() {
+        IRI untyped = VF.createIRI(NS, "untyped");
+        model.add(untyped, NAME, VF.createLiteral("Untyped"));
+        alice.setProperty(untyped, BOSS);
+
+        Assert.assertEquals("Untyped", alice.getBoss().orElseThrow().getName().orElseThrow());
+    }
+
+    @Test
     public void wrappedThingsReportParents() {
         Employee wrapped = factory.wrap(Employee.class, VF.createIRI(NS, "missing"), model);
         Assert.assertEquals(Set.of(PERSON, AGENT), wrapped.getParents());

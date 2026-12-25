@@ -83,10 +83,8 @@ public class BaseThing implements Thing {
             this.model.add(resource, RDF.TYPE, typeIri);
             this.parents.forEach(parent -> this.model.add(resource, RDF.TYPE, parent));
         } else {
-            // For get/existing mode: check if the resource has any statements in the model.
-            // This is lenient about type triples (doesn't require rdf:type) but still requires
-            // the resource to exist in the model as a subject.
-            if (model.filter(resource, null, null).isEmpty()) {
+            // If the model doesn't say the resource is of our type, note that we are detached for the facade...
+            if (!model.contains(resource, RDF.TYPE, typeIri)) {
                 detached = true;
             }
         }

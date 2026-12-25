@@ -293,7 +293,7 @@ public class OwlOrmInvocationHandler implements InvocationHandler {
 
     /**
      * Get the {@link Thing} that an object property value points to, falling back to wrapping the resource
-     * in a lightweight proxy if not found as a subject. Unlike {@code thingFactory.create()},
+     * in a lightweight proxy if the model doesn't give it the expected type. Unlike {@code thingFactory.create()},
      * the fallback does NOT add type triples to the model — it simply creates a proxy that can
      * be used to read (or later write) properties for the referenced resource.
      *
