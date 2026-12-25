@@ -17,6 +17,7 @@ import org.eclipse.rdf4j.model.*;
 
 import java.lang.reflect.Proxy;
 import java.util.Arrays;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -47,10 +48,6 @@ public class BaseThingFactory implements ThingFactory {
     @SuppressWarnings("unchecked")
     public <T extends Thing> T create(Class<T> type, Resource resource, Model model) throws OrmException {
         Type annotation = getTypeAnnotation(type);
-        Set<IRI> parents = getAllExtendedOrImplementedTypesRecursively(type).stream()
-                .map(parentClazz -> getTypeAnnotation((Class<? extends Thing>) parentClazz))
-                .map(parentType -> valueFactory.createIRI(parentType.value()))
-                .collect(Collectors.toSet());
         IRI typeIri = valueFactory.createIRI(annotation.value());
         OwlOrmInvocationHandler handler = OwlOrmInvocationHandler.builder()
                 .useFactory(this)
@@ -60,12 +57,12 @@ public class BaseThingFactory implements ThingFactory {
                         .useModel(model)
                         .useResource(resource)
                         .useTypeIri(typeIri)
-                        .useParents(parents)
+                        .useParents(getParentIris(type))
                         .useRegistry(valueConverterRegistry)
                         .useCreate(true)
                         .build())
                 .build();
-        return (T) Proxy.newProxyInstance(OwlOrmInvocationHandler.class.getClassLoader(),
+        return (T) Proxy.newProxyInstance(type.getClassLoader(),
                 new Class[]{type}, handler);
     }
 
@@ -93,26 +90,66 @@ public class BaseThingFactory implements ThingFactory {
                 .useModel(model)
                 .useResource(resource)
                 .useTypeIri(typeIri)
+                .useParents(getParentIris(type))
                 .useRegistry(valueConverterRegistry)
                 .useCreate(false)
                 .build();
         if (delegate.isDetached()) {
             return Optional.empty();
-        } else {
-            OwlOrmInvocationHandler handler = OwlOrmInvocationHandler.builder()
-                    .useFactory(this)
-                    .useValueConverterRegistry(valueConverterRegistry)
-                    .useModel(model)
-                    .useDelegate(delegate)
-                    .build();
-            return Optional.of((T) Proxy.newProxyInstance(OwlOrmInvocationHandler.class.getClassLoader(),
-                    new Class[]{type}, handler));
         }
+        OwlOrmInvocationHandler handler = OwlOrmInvocationHandler.builder()
+                .useFactory(this)
+                .useValueConverterRegistry(valueConverterRegistry)
+                .useModel(model)
+                .useDelegate(delegate)
+                .build();
+        return Optional.of((T) Proxy.newProxyInstance(type.getClassLoader(),
+                new Class[]{type}, handler));
     }
 
     @Override
     public <T extends Thing> Optional<T> get(Class<T> type, String resource, Model model) throws OrmException {
         return get(type, valueFactory.createIRI(resource), model);
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public <T extends Thing> T wrap(Class<T> type, Resource resource, Model model) throws OrmException {
+        Type annotation = getTypeAnnotation(type);
+        IRI typeIri = valueFactory.createIRI(annotation.value());
+        // Build a delegate that does NOT add type triples and does NOT check for existing statements.
+        // This creates a lightweight proxy reference.
+        BaseThing delegate = BaseThing.builder()
+                .useModel(model)
+                .useResource(resource)
+                .useTypeIri(typeIri)
+                .useParents(getParentIris(type))
+                .useRegistry(valueConverterRegistry)
+                .useCreate(false)
+                .build();
+        OwlOrmInvocationHandler handler = OwlOrmInvocationHandler.builder()
+                .useFactory(this)
+                .useValueConverterRegistry(valueConverterRegistry)
+                .useModel(model)
+                .useDelegate(delegate)
+                .build();
+        return (T) Proxy.newProxyInstance(type.getClassLoader(),
+                new Class[]{type}, handler);
+    }
+
+    /**
+     * Find the IRIs of all the parent classes of a given OWL ORM {@link Thing} type.
+     *
+     * @param type The type to find the parents of
+     * @return The IRIs of every parent annotated with {@link Type}. Parents without the annotation, such as the base
+     * interface generated for each ontology, don't represent an OWL class and are left out.
+     */
+    private Set<IRI> getParentIris(Class<? extends Thing> type) {
+        return getAllExtendedOrImplementedTypesRecursively(type).stream()
+                .map(parent -> parent.getDeclaredAnnotation(Type.class))
+                .filter(Objects::nonNull)
+                .map(annotation -> valueFactory.createIRI(annotation.value()))
+                .collect(Collectors.toSet());
     }
 
     /**

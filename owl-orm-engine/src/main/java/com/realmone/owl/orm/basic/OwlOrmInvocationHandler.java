@@ -81,14 +81,21 @@ public class OwlOrmInvocationHandler implements InvocationHandler {
      * @param method The method being called.
      * @param args The arguments passed to the method.
      * @return The result of the method invocation.
+     * @throws Throwable Whatever the underlying method throws, unchanged.
      */
     @Override
-    public Object invoke(Object proxy, Method method, Object[] args) {
+    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         if (method.getName().equals("toString")) {
             return this.toString();
+        } else if (isDelegateMethod(method)) {
+            return invokeDelegate(method, args);
+        } else if (method.isAnnotationPresent(Property.class)) {
+            return intercept(method, args);
+        } else if (method.isDefault()) {
+            return InvocationHandler.invokeDefault(proxy, method, args);
         } else {
-            Optional<Object> opt = useDelegateMethod(method, args);
-            return opt.orElseGet(() -> intercept(method, args));
+            throw new OrmException("Cannot proxy method without a @Property annotation: " + method
+                    + "\n\tOn type: " + this);
         }
     }
 
@@ -105,25 +112,29 @@ public class OwlOrmInvocationHandler implements InvocationHandler {
     }
 
     /**
-     * Determine whether to use a method directly on the delegated {@link BaseThing} class.  If not, then
-     * we'll spit back an empty {@link Optional}, indicating that the method should be proxied and layered on top
-     * of the {@link BaseThing} functionality.
+     * Determine whether a method is implemented by the delegated {@link BaseThing}, rather than being a property
+     * method that we need to handle ourselves.
      *
      * @param method The {@link Method} being called on our proxied object.
-     * @param args   The arguments passed into the method invokation.
-     * @return The {@link Optional} wrapping the method we should delegate to in our {@link BaseThing} implementation
-     * or empty if we should intercept and handle it in our invocation handler.
+     * @return Whether the delegate should handle the method.
      */
-    private Optional<Object> useDelegateMethod(Method method, Object[] args) {
-        if (method.getDeclaringClass().equals(Thing.class) || method.getDeclaringClass().equals(Object.class)) {
-            try {
-                return Optional.of(method.invoke(delegate, args));
-            } catch (IllegalAccessException | InvocationTargetException e) {
-                throw new IllegalStateException("Issue reflecting method call to delegate underlying Thing", e);
-            }
-        } else {
-            // Should be intercepted and handled specifically per this object.
-            return Optional.empty();
+    private static boolean isDelegateMethod(Method method) {
+        return method.getDeclaringClass().equals(Thing.class) || method.getDeclaringClass().equals(Object.class);
+    }
+
+    /**
+     * Call a method on the delegated {@link BaseThing}.
+     *
+     * @param method The {@link Method} being called on our proxied object.
+     * @param args   The arguments passed into the method invocation.
+     * @return The result from the delegate, which is null for void methods.
+     * @throws Throwable The original exception, if the delegate throws one.
+     */
+    private Object invokeDelegate(Method method, Object[] args) throws Throwable {
+        try {
+            return method.invoke(delegate, args);
+        } catch (InvocationTargetException e) {
+            throw e.getCause();
         }
     }
 
@@ -171,22 +182,20 @@ public class OwlOrmInvocationHandler implements InvocationHandler {
     }
 
     private boolean interceptNonFunctionalModifier(Class<?> type, @NonNull Property propertyAnn, IRI predicate, Method method, Object[] args) throws ValueConversionException {
-        // Raise exception if we're operating on top of a functional property...
+        // clearOut is valid for both functional and non-functional properties
+        if (method.getName().startsWith(CLEAROUT_PREFIX)) {
+            return this.delegate.clearProperty(predicate);
+        }
+        // Raise exception if we're operating on top of a functional property with add/remove...
         if (propertyAnn.functional()) {
             throw new OrmException("Cannot overlay an add/remove method on a functional property\n\t"
                     + method.getName() + " - " + this);
         }
         // Else we're truly operating on a non-functional property.
-        else {
-            if (method.getName().startsWith(CLEAROUT_PREFIX)) {
-                return this.delegate.clearProperty(predicate);
-            } else {
-                if (method.getName().startsWith(ADDTO_PREFIX)) {
-                    return add(type, args[0], predicate);
-                } else {
-                    return remove(type, args[0], predicate);
-                }
-            }
+        if (method.getName().startsWith(ADDTO_PREFIX)) {
+            return add(type, args[0], predicate);
+        } else {
+            return remove(type, args[0], predicate);
         }
     }
 
@@ -196,7 +205,7 @@ public class OwlOrmInvocationHandler implements InvocationHandler {
             if (Thing.class.isAssignableFrom(type)) {
                 final Thing paramThing = ((Thing) parameter);
                 final boolean modified = delegate.addProperty(paramThing.getResource(), predicate);
-                model.addAll(paramThing.getModel());
+                mergeModel(paramThing);
                 return modified;
             }
             // Datatype Property
@@ -261,10 +270,8 @@ public class OwlOrmInvocationHandler implements InvocationHandler {
     private <T> Optional<T> getFunctionalPropertyValue(IRI predicate, Class<T> type) {
         // If it's an object property; and the destination type is a Thing implementation.
         if (Thing.class.isAssignableFrom(type)) {
-            // TODO - maybe pull this converter into a field?
             return (Optional<T>) delegate.getProperty(predicate)
-                    .map(getRequiredValueConverter(IRI.class)::convertValue)
-                    .flatMap(iri -> thingFactory.get((Class<? extends Thing>) type, iri, delegate.getModel()));
+                    .map(value -> getOrWrapThing((Class<? extends Thing>) type, value, predicate));
         }
         // Else it's a datatype property, look for the appropriate converter.
         else {
@@ -276,10 +283,7 @@ public class OwlOrmInvocationHandler implements InvocationHandler {
     private <T> Set<T> getNonFunctionalPropertyValue(IRI predicate, Class<T> type) {
         if (Thing.class.isAssignableFrom(type)) {
             return (Set<T>) delegate.getProperties(predicate).stream()
-                    .map(getRequiredValueConverter(IRI.class)::convertValue)
-                    .map(iri -> thingFactory.get((Class<? extends Thing>) type, iri, delegate.getModel())
-                            .orElseThrow(() -> new OrmException("Couldn't get thing for IRI in underlying model: "
-                                    + iri)))
+                    .map(value -> getOrWrapThing((Class<? extends Thing>) type, value, predicate))
                     .collect(Collectors.toSet());
         } else {
             return delegate.getProperties(predicate).stream()
@@ -287,9 +291,48 @@ public class OwlOrmInvocationHandler implements InvocationHandler {
         }
     }
 
+    /**
+     * Get the {@link Thing} that an object property value points to, falling back to wrapping the resource
+     * in a lightweight proxy if the model doesn't give it the expected type. Unlike {@code thingFactory.create()},
+     * the fallback does NOT add type triples to the model — it simply creates a proxy that can
+     * be used to read (or later write) properties for the referenced resource.
+     *
+     * @param type      The type of {@link Thing} to return
+     * @param value     The value of the object property
+     * @param predicate The object property being read
+     * @return The target of the property
+     * @throws OrmException If the value is a literal, which can't identify a {@link Thing}
+     */
+    private <T extends Thing> T getOrWrapThing(Class<T> type, Value value, IRI predicate) {
+        if (value instanceof Resource resource) {
+            return thingFactory.get(type, resource, model)
+                    .orElseGet(() -> thingFactory.wrap(type, resource, model));
+        } else {
+            throw new OrmException(String.format("Object property '%s' has a literal value on '%s': %s",
+                    predicate, this, value));
+        }
+    }
+
+    /**
+     * Copy everything from the model behind another {@link Thing} into ours, so that whatever it links to stays
+     * available.
+     *
+     * @param thing The {@link Thing} being linked to
+     */
+    private void mergeModel(Thing thing) {
+        Model other = thing.getModel();
+        if (other != model) {
+            model.addAll(other);
+        }
+    }
+
     private <T> void setFunctionalPropertyValue(IRI predicate, Class<T> type, Object[] args) {
+        // If the value is null, we should clear the property.
+        if (args[0] == null) {
+            delegate.clearProperty(predicate);
+        }
         // If we're dealing with an object property and the target type is a Thing subclass.
-        if (Thing.class.isAssignableFrom(type)) {
+        else if (Thing.class.isAssignableFrom(type)) {
             // If the arg is a resource, then we'll set it directly
             if (args[0] instanceof Resource resource) {
                 delegate.setProperty(resource, predicate);
@@ -297,7 +340,7 @@ public class OwlOrmInvocationHandler implements InvocationHandler {
             // Otherwise if the arg is a Thing, and should go through the delegate layer.
             else if (Thing.class.isAssignableFrom(args[0].getClass())) {
                 Thing value = (Thing) args[0];
-                delegate.getModel().addAll(value.getModel().filter(value.getResource(), null, null));
+                mergeModel(value);
                 delegate.setProperty(value.getResource(), predicate);
             }
             // Else we don't know how to handle the argument that was passed in!
@@ -308,15 +351,8 @@ public class OwlOrmInvocationHandler implements InvocationHandler {
         }
         // Else it's a datatype property.
         else {
-            T value = type.cast(args[0]);
-            // If the value is null, we should clear the property.
-            if (value == null) {
-                delegate.clearProperty(predicate);
-            }
-            // Else try and convert the value and set the property in the delegate.
-            else {
-                delegate.setProperty(getRequiredValueConverter(type).convertType(value), predicate);
-            }
+            // Try and convert the value and set the property in the delegate.
+            delegate.setProperty(getRequiredValueConverter(type).convertType(type.cast(args[0])), predicate);
         }
     }
 
@@ -369,7 +405,7 @@ public class OwlOrmInvocationHandler implements InvocationHandler {
                             .map(entry -> cast(Thing.class, entry))
                             .map(thing -> {
                                 // Add all the things models to our delegate model
-                                delegate.getModel().addAll(thing.getModel());
+                                mergeModel(thing);
                                 // Map to a resource for the thing
                                 return thing.getResource();
                             }).collect(Collectors.toSet()),
