@@ -22,9 +22,8 @@ import org.osgi.util.tracker.BundleTrackerCustomizer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.util.*;
-import java.util.ServiceLoader;
-import java.util.stream.StreamSupport;
 
 /**
  * An OSGi service component that implements {@link TypeRegistry} and tracks bundles for automatic
@@ -184,27 +183,34 @@ public class OsgiTypeRegistry implements TypeRegistry {
             List<TypeMetadata<?>> registered = new ArrayList<>();
             String source = bundle.getSymbolicName();
 
+            // Use ServiceLoader to find TypeMetadata implementations in the bundle. Anything thrown from here would stop
+            // the whole registry from starting, so skip whatever is broken and keep the rest.
             try {
-                // Use ServiceLoader to find TypeMetadata implementations in the bundle
-                ServiceLoader<TypeMetadata> loader = ServiceLoader.load(
-                        TypeMetadata.class,
-                        new BundleClassLoader(bundle)
-                );
-
-                StreamSupport.stream(loader.spliterator(), false)
-                        .forEach(metadata -> {
-                            LOG.debug("Registering type {} from bundle {}",
-                                    metadata.getType().getName(), source);
+                Iterator<TypeMetadata> iterator = ServiceLoader.load(TypeMetadata.class, new BundleClassLoader(bundle))
+                        .iterator();
+                boolean finished = false;
+                while (!finished) {
+                    try {
+                        if (iterator.hasNext()) {
+                            TypeMetadata<?> metadata = iterator.next();
+                            LOG.debug("Registering type {} from bundle {}", metadata.getType().getName(), source);
                             delegate.register(metadata, source);
                             registered.add(metadata);
-                        });
-
-                if (!registered.isEmpty()) {
-                    LOG.info("Registered {} types from bundle {}", registered.size(), source);
+                        } else {
+                            finished = true;
+                        }
+                    } catch (ServiceConfigurationError | LinkageError e) {
+                        LOG.warn("Skipping invalid TypeMetadata in bundle {}", source, e);
+                        // The iterator has moved on to the next entry, unless it couldn't read the list of them.
+                        finished = e.getCause() instanceof IOException;
+                    }
                 }
-            } catch (Exception e) {
-                LOG.debug("No TypeMetadata found in bundle {} (this is normal for non-ORM bundles): {}",
-                        source, e.getMessage());
+            } catch (RuntimeException e) {
+                LOG.warn("Stopped looking for TypeMetadata in bundle {}", source, e);
+            }
+
+            if (!registered.isEmpty()) {
+                LOG.info("Registered {} types from bundle {}", registered.size(), source);
             }
 
             return registered.isEmpty() ? null : registered;
