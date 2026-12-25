@@ -182,17 +182,17 @@ public class OwlOrmInvocationHandler implements InvocationHandler {
     }
 
     private boolean interceptNonFunctionalModifier(Class<?> type, @NonNull Property propertyAnn, IRI predicate, Method method, Object[] args) throws ValueConversionException {
-        // Clearing makes sense for both functional and non-functional properties.
+        // clearOut is valid for both functional and non-functional properties
         if (method.getName().startsWith(CLEAROUT_PREFIX)) {
             return this.delegate.clearProperty(predicate);
         }
-        // Raise exception if we're adding to/removing from a functional property...
-        else if (propertyAnn.functional()) {
+        // Raise exception if we're operating on top of a functional property with add/remove...
+        if (propertyAnn.functional()) {
             throw new OrmException("Cannot overlay an add/remove method on a functional property\n\t"
                     + method.getName() + " - " + this);
         }
         // Else we're truly operating on a non-functional property.
-        else if (method.getName().startsWith(ADDTO_PREFIX)) {
+        if (method.getName().startsWith(ADDTO_PREFIX)) {
             return add(type, args[0], predicate);
         } else {
             return remove(type, args[0], predicate);
@@ -271,7 +271,7 @@ public class OwlOrmInvocationHandler implements InvocationHandler {
         // If it's an object property; and the destination type is a Thing implementation.
         if (Thing.class.isAssignableFrom(type)) {
             return (Optional<T>) delegate.getProperty(predicate)
-                    .flatMap(value -> resolveThing((Class<? extends Thing>) type, value, predicate));
+                    .map(value -> getOrWrapThing((Class<? extends Thing>) type, value, predicate));
         }
         // Else it's a datatype property, look for the appropriate converter.
         else {
@@ -283,7 +283,7 @@ public class OwlOrmInvocationHandler implements InvocationHandler {
     private <T> Set<T> getNonFunctionalPropertyValue(IRI predicate, Class<T> type) {
         if (Thing.class.isAssignableFrom(type)) {
             return (Set<T>) delegate.getProperties(predicate).stream()
-                    .flatMap(value -> resolveThing((Class<? extends Thing>) type, value, predicate).stream())
+                    .map(value -> getOrWrapThing((Class<? extends Thing>) type, value, predicate))
                     .collect(Collectors.toSet());
         } else {
             return delegate.getProperties(predicate).stream()
@@ -292,22 +292,21 @@ public class OwlOrmInvocationHandler implements InvocationHandler {
     }
 
     /**
-     * Find the {@link Thing} that an object property value points to.
+     * Get the {@link Thing} that an object property value points to, falling back to wrapping the resource
+     * in a lightweight proxy if not found as a subject. Unlike {@code thingFactory.create()},
+     * the fallback does NOT add type triples to the model — it simply creates a proxy that can
+     * be used to read (or later write) properties for the referenced resource.
      *
-     * @param type      The type of {@link Thing} to look for
+     * @param type      The type of {@link Thing} to return
      * @param value     The value of the object property
      * @param predicate The object property being read
-     * @return The target, or empty (with a warning logged) if the model doesn't describe it as the expected type
+     * @return The target of the property
      * @throws OrmException If the value is a literal, which can't identify a {@link Thing}
      */
-    private <T extends Thing> Optional<T> resolveThing(Class<T> type, Value value, IRI predicate) {
+    private <T extends Thing> T getOrWrapThing(Class<T> type, Value value, IRI predicate) {
         if (value instanceof Resource resource) {
-            Optional<T> thing = thingFactory.get(type, resource, delegate.getModel());
-            if (thing.isEmpty()) {
-                LOGGER.warn("Skipping value '{}' of property '{}' on {}: not a {} in the underlying model",
-                        resource, predicate, this, type.getName());
-            }
-            return thing;
+            return thingFactory.get(type, resource, model)
+                    .orElseGet(() -> thingFactory.wrap(type, resource, model));
         } else {
             throw new OrmException(String.format("Object property '%s' has a literal value on '%s': %s",
                     predicate, this, value));
@@ -315,8 +314,8 @@ public class OwlOrmInvocationHandler implements InvocationHandler {
     }
 
     /**
-     * Copy everything from the model behind another {@link Thing} into ours, so that whatever it links to can still be
-     * resolved.
+     * Copy everything from the model behind another {@link Thing} into ours, so that whatever it links to stays
+     * available.
      *
      * @param thing The {@link Thing} being linked to
      */

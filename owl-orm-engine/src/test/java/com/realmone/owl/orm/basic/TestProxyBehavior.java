@@ -28,6 +28,7 @@ import org.junit.Test;
 
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Tests the behavior of proxied {@link Thing} instances, using interfaces shaped like the generated ones.
@@ -241,15 +242,27 @@ public class TestProxyBehavior {
     }
 
     @Test
-    public void unresolvableTargetsAreSkipped() {
+    public void unresolvableTargetsAreWrapped() {
         IRI missing = VF.createIRI(NS, "missing");
+        BNode missingNode = VF.createBNode();
         alice.addToKnows(bob);
         alice.addProperty(missing, KNOWS);
+        alice.addProperty(missingNode, KNOWS);
         alice.setProperty(missing, BOSS);
+        int size = model.size();
 
-        Assert.assertEquals(Set.of(bob), alice.getKnows());
-        Assert.assertTrue(alice.getBoss().isEmpty());
-        Assert.assertEquals("Raw links stay available", 2, alice.getProperties(KNOWS).size());
+        Assert.assertEquals(Set.of(bob.getResource(), missing, missingNode),
+                alice.getKnows().stream().map(Thing::getResource).collect(Collectors.toSet()));
+        Agent boss = alice.getBoss().orElseThrow();
+        Assert.assertEquals(missing, boss.getResource());
+        Assert.assertTrue(boss.getName().isEmpty());
+        Assert.assertEquals("Reading shouldn't add statements", size, model.size());
+    }
+
+    @Test
+    public void wrappedThingsReportParents() {
+        Employee wrapped = factory.wrap(Employee.class, VF.createIRI(NS, "missing"), model);
+        Assert.assertEquals(Set.of(PERSON, AGENT), wrapped.getParents());
     }
 
     // Linking things from other models
