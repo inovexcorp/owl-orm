@@ -155,4 +155,20 @@ public class BaseThing implements Thing {
     public boolean clearProperty(@NonNull IRI predicate, IRI... context) {
         return model.remove(resource, predicate, null, context);
     }
+
+    /**
+     * Two {@link Thing}s are equal if they represent the same resource, whichever type or model they are viewed through.
+     *
+     * @param other The object to compare with
+     * @return Whether the other object is a {@link Thing} for the same resource
+     */
+    @Override
+    public boolean equals(Object other) {
+        return this == other || (other instanceof Thing thing && resource.equals(thing.getResource()));
+    }
+
+    @Override
+    public int hashCode() {
+        return resource.hashCode();
+    }
 }
