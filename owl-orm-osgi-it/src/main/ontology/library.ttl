@@ -1,0 +1,15 @@
+@prefix : <urn://library#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<urn://library> a owl:Ontology .
+
+:Agent a owl:Class .
+:Person a owl:Class ; rdfs:subClassOf :Agent .
+:Author a owl:Class ; rdfs:subClassOf :Person .
+:Book a owl:Class .
+
+:name a owl:DatatypeProperty, owl:FunctionalProperty ; rdfs:domain :Agent ; rdfs:range xsd:string .
+:pages a owl:DatatypeProperty, owl:FunctionalProperty ; rdfs:domain :Book ; rdfs:range xsd:integer .
+:writtenBy a owl:ObjectProperty ; rdfs:domain :Book ; rdfs:range :Agent .
